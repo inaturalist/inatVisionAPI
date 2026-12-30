@@ -21,6 +21,7 @@ class VisionTesting:
 
     def __init__(self, config, **args):
         self.cmd_args = args
+        self.training_photo_counts = {}
         self.inferrers = {}
         self.upload_folder = "static/"
         currentDatetime = datetime.now()
@@ -32,8 +33,31 @@ class VisionTesting:
             print(json.dumps(model_config, indent=4))
             model_name = model_config["name"] if "name" in model_config \
                 else f"Model {inferrer_index}"
+            if model_config.get("training_data_path"):
+                self.training_photo_counts[inferrer_index] = self.load_training_photo_counts(
+                    model_config["training_data_path"]
+                )
             model_config["name"] = model_name
             self.inferrers[inferrer_index] = InatInferrer(model_config)
+
+    # number of training photos per taxon, from the vision export's train_data.csv
+    def load_training_photo_counts(self, path):
+        counts = [
+            chunk["taxon_id"].value_counts()
+            for chunk in pd.read_csv(path, usecols=["taxon_id"], chunksize=5_000_000)
+        ]
+        return pd.concat(counts).groupby(level=0).sum().to_dict()
+
+    # rare, medium, or common, based on how many photos of the taxon the model trained on
+    def taxon_frequency(self, inferrer_index, taxon_id):
+        photo_count = self.training_photo_counts.get(inferrer_index, {}).get(taxon_id)
+        if photo_count is None:
+            return None
+        if photo_count < self.cmd_args["rare_below"]:
+            return "rare"
+        if photo_count < self.cmd_args["common_from"]:
+            return "medium"
+        return "common"
 
     def set_run_hash(self, config):
         run_hash_dict = dict(config)
@@ -145,7 +169,8 @@ class VisionTesting:
                         "inferrer_name": inferrer.config["name"],
                         "label": label,
                         "method": method,
-                        "uuid": obs.observation_id
+                        "uuid": obs.observation_id,
+                        "taxon_frequency": self.taxon_frequency(inferrer_index, obs.taxon_id)
                     }
                     scores.update(obs.summarized_results[inferrer_index][method])
                     all_obs_scores.append(scores)
@@ -197,6 +222,15 @@ class VisionTesting:
         ).agg(
             nearby=("label", "count"),
         ))
+        for frequency in ["rare", "medium", "common"]:
+            group = all_obs_scores_df.query("taxon_frequency == @frequency")
+
+            correct = group["matching_index"] == 0
+            photo_counts = group.groupby("run_label").size()
+            correct_counts = correct.groupby(group["run_label"]).sum()
+
+            aggs.append(photo_counts.rename(frequency))
+            aggs.append(correct_counts.rename(f"{frequency}Top1"))
         for agg in aggs:
             grouped_stats = grouped_stats.merge(
                 agg, how="left", left_on="run_label", right_on="run_label"
@@ -214,6 +248,10 @@ class VisionTesting:
         grouped_stats["withRightCAWhenPresent%"] = round((
             grouped_stats["withRightCA"] / grouped_stats["withCA"]
         ) * 100, 2)
+        for frequency in ["rare", "medium", "common"]:
+            grouped_stats[f"{frequency}Top1%"] = round((
+                grouped_stats[f"{frequency}Top1"] / grouped_stats[frequency]
+            ) * 100, 2)
 
         agg_stats = all_obs_scores_df.groupby("run_label").agg(
             average_results_count=("results_count", "mean"),

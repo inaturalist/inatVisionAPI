@@ -17,6 +17,10 @@ CONFIG = yaml.safe_load(open("config.yml"))
 @click.option("--observation_id", type=str, help="Single observation UUID to test.")
 @click.option("--filter-iconic/--no-filter-iconic", show_default=True, default=True,
               help="Use iconic taxon for filtering.")
+@click.option("--rare-below", type=int, show_default=True, default=250,
+              help="Taxa with fewer training photos than this are reported as rare.")
+@click.option("--common-from", type=int, show_default=True, default=1000,
+              help="Taxa with at least this many training photos are reported as common.")
 @click.option("--debug", is_flag=True, show_default=True, default=False,
               help="Output debug messages.")
 def test(**args):
